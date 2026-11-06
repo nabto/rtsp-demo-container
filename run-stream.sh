@@ -17,6 +17,19 @@ BITRATE=1000   # kbps
 # Set to true for H.265/HEVC, false for H.264/AVC
 USE_H265=false
 
+# ---- Authentication --------------------------------------------------------
+# Set to true to require RTSP digest auth, false for no auth.
+USE_DIGEST_AUTH=false
+RTSP_USER=user
+RTSP_PASSWORD=password
+# ----------------------------------------------------------------------------
+
+if [ "$USE_DIGEST_AUTH" = true ]; then
+    AUTH_ARGS="--auth digest --username $RTSP_USER --password $RTSP_PASSWORD"
+else
+    AUTH_ARGS=""
+fi
+
 if [ "$USE_H265" = true ]; then
     ENCODER="x265enc speed-preset=ultrafast tune=zerolatency key-int-max=50 bitrate=$BITRATE"
     CAPS="video/x-h265,profile=main"
@@ -28,7 +41,7 @@ else
 fi
 
 # 16 streams at /live/1/1, /live/1/2, ... /live/1/16:
-gst-rtsp-launch --streams 16 --path-pattern "/live/1/%%CHANNEL%%" "( \
+gst-rtsp-launch --streams 16 --path-pattern "/live/1/%%CHANNEL%%" $AUTH_ARGS "( \
     videotestsrc is-live=1 \
     ! video/x-raw,width=$WIDTH,height=$HEIGHT,framerate=$FRAMERATE/1,format=I420 \
     ! clockoverlay halignment=right valignment=bottom font-desc=\"Sans, 36\" \

@@ -1,0 +1,9 @@
+.DS_Store
+*~
+# local checkout of the upstream source, used for reference only
+edge-device-webrtc/
+# local leftovers from earlier experiments
+run-stream.sh.high
+run-stream.sh.org
+build.sh
+start-container.sh

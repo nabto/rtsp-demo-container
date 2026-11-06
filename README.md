@@ -1,6 +1,9 @@
 # RTSP test service
 
-A container for hosting a simple RTSP test stream.
+A container for hosting RTSP test streams: 16 channels at
+`rtsp://<host>:8554/live/1/1` through `rtsp://<host>:8554/live/1/16`, each with
+an H.264 (or H.265) test pattern and a silent PCMU audio track. Resolution,
+bitrate, codec and digest auth are set at the top of `run-stream.sh`.
 
 ## Build container
 
@@ -31,7 +34,7 @@ $ gst-rtsp-launch --gst-debug-level=3 "( videotestsrc is-live=1 ! clockoverlay h
 ## Test
 
 ```
-ffplay  -probesize 32 -sync ext -rtsp_flags prefer_tcp rtsp://127.0.0.1:8554/video
+ffplay  -probesize 32 -sync ext -rtsp_flags prefer_tcp rtsp://127.0.0.1:8554/live/1/1
 ```
 
 
