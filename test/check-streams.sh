@@ -21,7 +21,10 @@ KEYFRAME_INTERVAL=${KEYFRAME_INTERVAL:-50}
 AUTH=${AUTH:-none}
 RTSP_USER=${RTSP_USER:-user}
 RTSP_PASSWORD=${RTSP_PASSWORD:-password}
-SECONDS_PER_PROBE=${SECONDS_PER_PROBE:-6}
+# Long enough to see two keyframes when the probe joins right after one: two
+# keyframe intervals and two seconds more (6 s at the defaults). Set
+# SECONDS_PER_PROBE to override.
+SECONDS_PER_PROBE=${SECONDS_PER_PROBE:-$(((2 * KEYFRAME_INTERVAL + FRAMERATE - 1) / FRAMERATE + 2))}
 
 credentials=""
 if [ "$AUTH" = digest ]; then
