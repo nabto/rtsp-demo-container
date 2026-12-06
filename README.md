@@ -105,6 +105,20 @@ default to `/live/<n>/1`, which this server does not serve. If the benchmark
 uses RTSP authentication, start the container with `AUTH=digest` and the same
 user name and password as the client.
 
+Every channel is encoded live, so CPU decides whether the streams keep real
+time. Measured on December 6th, 2026 in Docker Desktop on an Apple Silicon Mac
+(arm64, 10 CPUs for the VM) with 16 clients pulling 1280x720 at 25 fps:
+
+| Mode    | CPU (100% = one core)   | Media delivered per second |
+|---------|-------------------------|----------------------------|
+| `h264`  | about 380%              | 1 s (real time)            |
+| `mixed` | about 900% (saturated)  | 0.6 s                      |
+| `h265`  | about 1000% (saturated) | 0.3 s                      |
+
+x265 is the expensive part. Check that the host keeps up (for example with
+`docker stats`) before trusting a benchmark in mixed or h265 mode, or lower
+`STREAMS`, the resolution or the frame rate.
+
 ## Check the streams
 
 `test/check-streams.sh` probes every channel with `ffprobe` (needed on the
