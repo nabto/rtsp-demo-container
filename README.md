@@ -1,15 +1,25 @@
-# RTSP test service
+# RTSP demo server
 
-A container for hosting RTSP test streams: 16 channels at
-`rtsp://<host>:8554/live/1/1` through `rtsp://<host>:8554/live/1/16`, each with
-an H.264 (or H.265) test pattern and a silent PCMU audio track. Resolution,
-bitrate, codec and digest auth are set at the top of `run-stream.sh`.
+A container that serves test camera streams over RTSP, for trying out and
+measuring RTSP clients such as recorders (NVRs) and devices that forward RTSP
+to WebRTC. Each channel is a GStreamer test pattern with a clock, a label with
+the channel number and codec, and a silent PCMU audio track. By default it
+serves 16 channels: 8 in H.264 and 8 in H.265.
 
-## Build container
+The streams are encoded live by GStreamer (`x264enc` and `x265enc`) and served
+by `rtsp-streams`, a small RTSP server built from `rtsp-streams.c` in this
+repository. `run-stream.sh` is the entry point: it reads the settings, builds
+one GStreamer pipeline per channel and starts the server.
+
+## Build
 
 ```
 docker build -t rtsp-demo-server .
 ```
+
+The H.265 encoder `x265enc` is in the Debian package
+`gstreamer1.0-plugins-bad`, which the Dockerfile does not install yet. Until it
+does, run the image with `-e CODECS=h264`.
 
 ## Run
 
@@ -17,35 +27,111 @@ docker build -t rtsp-demo-server .
 docker run --rm -it -p 8554:8554 rtsp-demo-server
 ```
 
-## Debug
+Stop it with Ctrl-C or `docker stop`. The startup log lists every channel with
+its URL and codec.
 
-First start interactive session:
+## Stream URLs
 
-```
-docker run --rm -p8554:8554 -it rtsp-demo-server bash
-```
-
-Then manually run the service:
+Channel `n` (1 to `STREAMS`) is served at
 
 ```
-$ gst-rtsp-launch --gst-debug-level=3 "( videotestsrc is-live=1 ! clockoverlay halignment=right valignment=bottom font-desc=\"Sans, 36\" ! x264enc speed-preset=ultrafast tune=zerolatency ! rtph264pay name=pay0 pt=96 )"
+rtsp://<host>:8554/live/1/<n>
 ```
 
-## Test
+With `CODECS=mixed` (the default) odd channels are H.264 and even channels are
+H.265:
+
+| Channel | URL                | Codec |
+|---------|--------------------|-------|
+| 1       | `/live/1/1`        | H.264 |
+| 2       | `/live/1/2`        | H.265 |
+| 3       | `/live/1/3`        | H.264 |
+| ...     | ...                | ...   |
+| 16      | `/live/1/16`       | H.265 |
+
+So an even number of channels N gives N/2 of each codec, an odd number gives
+one more H.264 channel than H.265, and a client that uses only the first k
+channels also gets an even split (within one).
+
+## Settings
+
+All settings are environment variables, passed with `docker run -e NAME=value`.
+Their defaults are in one block at the top of `run-stream.sh`.
+
+| Setting             | Default    | Meaning                                              |
+|---------------------|------------|------------------------------------------------------|
+| `STREAMS`           | `16`       | Number of channels                                   |
+| `CODECS`            | `mixed`    | `mixed` (odd H.264, even H.265), `h264` or `h265`    |
+| `WIDTH`             | `1280`     | Picture width in pixels                              |
+| `HEIGHT`            | `720`      | Picture height in pixels                             |
+| `FRAMERATE`         | `25`       | Frames per second                                    |
+| `BITRATE_KBPS`      | `1000`     | Target bitrate per channel (constant for H.264)      |
+| `KEYFRAME_INTERVAL` | `50`       | Frames between keyframes (50 is 2 s at 25 fps)       |
+| `AUTH`              | `none`     | `none` or `digest`                                   |
+| `RTSP_USER`         | `user`     | Digest user name                                     |
+| `RTSP_PASSWORD`     | `password` | Digest password                                      |
+| `PORT`              | `8554`     | RTSP port inside the container                       |
+
+H.264 is Baseline profile without B-frames. H.265 is Main profile. Both
+repeat their parameter sets with every keyframe, so a client can join at any
+time.
+
+Examples:
 
 ```
-ffplay  -probesize 32 -sync ext -rtsp_flags prefer_tcp rtsp://127.0.0.1:8554/live/1/1
+# 8 channels at 2880x1620 and 2 Mbit/s each
+docker run --rm -it -p 8554:8554 -e STREAMS=8 -e WIDTH=2880 -e HEIGHT=1620 \
+    -e BITRATE_KBPS=2000 rtsp-demo-server
+
+# digest authentication
+docker run --rm -it -p 8554:8554 -e AUTH=digest -e RTSP_USER=bench \
+    -e RTSP_PASSWORD=secret rtsp-demo-server
 ```
 
+## The 16-session recorder benchmark
 
-## Stream from a webcam on linux
+Run the container with its defaults and point the recorder (or a stress
+client) at the 16 channels `rtsp://<host>:8554/live/1/1` through
+`rtsp://<host>:8554/live/1/16`. It gets 8 H.264 and 8 H.265 sessions at
+1280x720, 25 fps and about 1 Mbit/s each. A client that builds its paths from
+a channel number pattern should use `/live/1/<n>`; note that some clients
+default to `/live/<n>/1`, which this server does not serve. If the benchmark
+uses RTSP authentication, start the container with `AUTH=digest` and the same
+user name and password as the client.
+
+## Check the streams
+
+`test/check-streams.sh` probes every channel with `ffprobe` (needed on the
+machine that runs it) and checks codec, resolution, frame rate and keyframe
+interval. Give it the same settings as the server:
 
 ```
-docker run --rm -p8554:8554 -it --device /dev/video0 rtsp-demo-server bash
+test/check-streams.sh 127.0.0.1:8554
+STREAMS=4 AUTH=digest test/check-streams.sh 127.0.0.1:8554
 ```
 
-and then run
+To watch one channel:
 
 ```
-gst-rtsp-launch '( v4l2src device=/dev/video0 ! videoconvert ! queue ! x264enc tune="zerolatency" byte-stream=true bitrate=10000 ! rtph264pay name=pay0 pt=96 )'
+ffplay -rtsp_transport tcp rtsp://127.0.0.1:8554/live/1/2
 ```
+
+## Run without docker
+
+On a machine with GStreamer, its RTSP server library and the x264 and x265
+plugins (for example Homebrew's `gstreamer`):
+
+```
+cc -O2 -o rtsp-streams rtsp-streams.c \
+    $(pkg-config --cflags --libs gstreamer-rtsp-server-1.0 gstreamer-1.0)
+PATH=$PWD:$PATH ./run-stream.sh
+```
+
+## Stream from a webcam on Linux
+
+```
+docker run --rm -it -p 8554:8554 --device /dev/video0 rtsp-demo-server \
+    rtsp-streams /webcam '( v4l2src device=/dev/video0 ! videoconvert ! queue ! x264enc tune=zerolatency bitrate=10000 ! rtph264pay name=pay0 pt=96 )'
+```
+
+The stream is then at `rtsp://<host>:8554/webcam`.
