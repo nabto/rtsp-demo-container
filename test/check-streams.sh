@@ -1,6 +1,7 @@
 #!/bin/bash
 # Probe every channel of a running rtsp-demo-server with ffprobe and check its
-# codec, resolution, frame rate and keyframe interval against the settings.
+# codec, resolution, frame rate and keyframe interval against the settings and
+# that it has the PCMU audio track.
 # Needs ffprobe on the machine that runs it. Probes one channel at a time.
 #
 # usage: test/check-streams.sh [HOST:PORT]     (default 127.0.0.1:8554)
@@ -41,19 +42,27 @@ for ((n = 1; n <= STREAMS; n++)); do
     fi
     info=$(ffprobe -v error -rtsp_transport tcp -timeout 10000000 -select_streams v:0 \
         -show_entries stream=codec_name,width,height,r_frame_rate -of csv=p=0 "$url" || true)
-    # Frames between consecutive keyframes over a few seconds of packets
+    audio=$(ffprobe -v error -rtsp_transport tcp -timeout 10000000 -select_streams a:0 \
+        -show_entries stream=codec_name,sample_rate -of csv=p=0 "$url" || true)
+    # Frames between consecutive keyframes over a few seconds of packets. A
+    # frame sent as several slices arrives as several packets with the same
+    # pts, so a frame starts where the pts changes. The very first packet may
+    # have no pts; a keyframe packet right after it belongs to the same frame.
     gaps=$(ffprobe -v error -rtsp_transport tcp -timeout 10000000 -select_streams v:0 \
-        -read_intervals "%+$SECONDS_PER_PROBE" -show_entries packet=flags -of csv=p=0 "$url" |
-        awk '/K/ { if (seen) { printf "%s%d", sep, count; sep = " " } seen = 1; count = 0 } { count++ }' || true)
+        -read_intervals "%+$SECONDS_PER_PROBE" -show_entries packet=pts,flags -of csv=p=0 "$url" |
+        awk -F, 'NR > 1 && ($1 == last || (last == "N/A" && lastkey && $2 ~ /K/)) { last = $1; next }
+            { last = $1; lastkey = ($2 ~ /K/) }
+            $2 ~ /K/ { if (seen) { printf "%s%d", sep, count; sep = " " } seen = 1; count = 0 }
+            { count++ }' || true)
     expected="$want,$WIDTH,$HEIGHT,$FRAMERATE/1"
     gop_ok=1
     [ -n "$gaps" ] || gop_ok=0
     for g in $gaps; do [ "$g" = "$KEYFRAME_INTERVAL" ] || gop_ok=0; done
-    if [ "$info" = "$expected" ] && [ $gop_ok = 1 ]; then
-        echo "PASS  /live/1/$n $info keyframe gaps: $gaps"
+    if [ "$info" = "$expected" ] && [ $gop_ok = 1 ] && [ "$audio" = "pcm_mulaw,8000" ]; then
+        echo "PASS  /live/1/$n $info audio $audio keyframe gaps: $gaps"
         if [ "$want" = h264 ]; then h264=$((h264 + 1)); else h265=$((h265 + 1)); fi
     else
-        echo "FAIL  /live/1/$n got '$info' keyframe gaps '$gaps', want '$expected' every $KEYFRAME_INTERVAL frames"
+        echo "FAIL  /live/1/$n got '$info' audio '$audio' keyframe gaps '$gaps', want '$expected' audio 'pcm_mulaw,8000' every $KEYFRAME_INTERVAL frames"
         failed=1
     fi
 done
