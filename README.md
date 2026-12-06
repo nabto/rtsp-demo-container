@@ -17,15 +17,21 @@ one GStreamer pipeline per channel and starts the server.
 docker build -t rtsp-demo-server .
 ```
 
-The H.265 encoder `x265enc` is in the Debian package
-`gstreamer1.0-plugins-bad`, which the Dockerfile does not install yet. Until it
-does, run the image with `-e CODECS=h264`.
-
 ## Run
 
 ```
+# mixed: odd channels H.264, even channels H.265 (the default)
 docker run --rm -it -p 8554:8554 rtsp-demo-server
+
+# H.264 only
+docker run --rm -it -p 8554:8554 -e CODECS=h264 rtsp-demo-server
+
+# H.265 only
+docker run --rm -it -p 8554:8554 -e CODECS=h265 rtsp-demo-server
 ```
+
+- Run time: `-e CODECS=...` picks the mode for that container.
+- Build time: `docker build --build-arg CODECS=h265 -t rtsp-demo-server .` changes the image's default, which `-e CODECS` still overrides.
 
 Stop it with Ctrl-C or `docker stop`. The startup log lists every channel with
 its URL and codec.
@@ -61,7 +67,7 @@ Their defaults are in one block at the top of `run-stream.sh`.
 | Setting             | Default    | Meaning                                              |
 |---------------------|------------|------------------------------------------------------|
 | `STREAMS`           | `16`       | Number of channels                                   |
-| `CODECS`            | `mixed`    | `mixed` (odd H.264, even H.265), `h264` or `h265`    |
+| `CODECS`            | `mixed`    | `mixed` (odd H.264, even H.265), `h264` or `h265`; image default set by `--build-arg CODECS` |
 | `WIDTH`             | `1280`     | Picture width in pixels                              |
 | `HEIGHT`            | `720`      | Picture height in pixels                             |
 | `FRAMERATE`         | `25`       | Frames per second                                    |
