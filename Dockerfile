@@ -1,16 +1,22 @@
 FROM debian:bookworm
 
-RUN apt update && apt install -y git gcc build-essential autoconf libtool pkg-config  cmake libgstrtspserver-1.0-dev libglib2.0-dev libgstreamer1.0-dev gstreamer1.0-plugins-ugly
+# gstreamer1.0-plugins-ugly has x264enc, gstreamer1.0-plugins-bad has x265enc,
+# gstreamer1.0-plugins-good has the RTP payloaders and mulawenc
+RUN apt-get update && apt-get install -y build-essential pkg-config libgstrtspserver-1.0-dev \
+        gstreamer1.0-plugins-ugly gstreamer1.0-plugins-bad gstreamer1.0-plugins-good \
+    && rm -rf /var/lib/apt/lists/*
 
-WORKDIR /tmp
-RUN git clone https://github.com/nabto/edge-device-webrtc && cd edge-device-webrtc && git checkout 2aad0e1fdfc3f34ce42e87716f3470ae99d5e3a9
+COPY rtsp-streams.c /tmp/
+RUN gcc -O2 -Wall -o /usr/local/bin/rtsp-streams /tmp/rtsp-streams.c \
+        $(pkg-config --cflags --libs gstreamer-rtsp-server-1.0 gstreamer-1.0) \
+    && rm /tmp/rtsp-streams.c
 
-WORKDIR /tmp/edge-device-webrtc/test-apps/rtsp-server/_build
-RUN cmake ..
-RUN make -j 8 install
+COPY run-stream.sh /usr/local/bin/
+
+# Default codec mode of the image: mixed, h264 or h265. Change it with
+# docker build --build-arg CODECS=h265; docker run -e CODECS=... still overrides it.
+ARG CODECS=mixed
+ENV CODECS=${CODECS}
 
 EXPOSE 8554
-COPY run-stream.sh /usr/bin/
-RUN chmod +x /usr/bin/run-stream.sh
-
 CMD [ "run-stream.sh" ]
