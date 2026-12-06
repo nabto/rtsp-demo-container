@@ -104,7 +104,9 @@ encode_clip() { # encode_clip <channel>: write the channel's clip, LOOP_FRAMES f
     # broken frames. Encoding speed does not matter here.
     local codec
     codec=$(codec_of "$1")
-    rtsp-streams --run "$(echo "videotestsrc num-buffers=$LOOP_FRAMES" \
+    # exec, so the background job's pid is the encoder itself and a signal
+    # sent to it stops the encoder
+    exec rtsp-streams --run "$(echo "videotestsrc num-buffers=$LOOP_FRAMES" \
         "! video/x-raw,width=$WIDTH,height=$HEIGHT,framerate=$FRAMERATE/1,format=I420" \
         "! textoverlay text=\"$(label_of "$1")\" valignment=top halignment=left font-desc=\"Sans, 36\"" \
         "! timeoverlay halignment=right valignment=bottom font-desc=\"Sans, 36\"" \
@@ -121,26 +123,58 @@ replay_pipeline_of() { # replay_pipeline_of <channel>: loop the clip, restamped 
         "! $(payloader_of "$codec") $AUDIO )"
 }
 
+# Encoders running in the current batch: pids and their channels
+encoder_pids=()
+encoder_channels=()
+
+stop_encoders() { # stop_encoders: end and reap the running encoders, drop all clips
+    local pid
+    for pid in "${encoder_pids[@]}"; do kill -TERM "$pid" 2>/dev/null || true; done
+    for pid in "${encoder_pids[@]}"; do wait "$pid" 2>/dev/null || true; done
+    encoder_pids=()
+    encoder_channels=()
+    rm -rf "$CLIP_DIR"
+}
+
+on_signal() { # on_signal <name> <exit code>: stop while encoding, before serving
+    trap '' TERM INT
+    echo "run-stream.sh: $1 received while encoding the clips, stopping"
+    stop_encoders
+    exit "$2"
+}
+
 if [ "$SOURCE" = encoded ]; then
-    # Encode the clips before serving anything, in batches of one per CPU
+    # Encode the clips before serving anything, in batches of one per CPU. As
+    # PID 1 in a container this script gets no default signal handling, so
+    # docker stop (TERM) and Ctrl-C (INT) are trapped until the server starts.
+    trap 'on_signal TERM 143' TERM
+    trap 'on_signal INT 130' INT
     rm -rf "$CLIP_DIR"
     mkdir -p "$CLIP_DIR"
     batch=$(getconf _NPROCESSORS_ONLN)
     start=$(date +%s)
     for ((first = 1; first <= STREAMS; first += batch)); do
-        pids=()
         for ((n = first; n < first + batch && n <= STREAMS; n++)); do
             encode_clip "$n" &
-            pids+=($!)
+            encoder_pids+=($!)
+            encoder_channels+=("$n")
         done
-        for pid in "${pids[@]}"; do
-            wait "$pid" || die "encoding a clip failed"
+        for i in "${!encoder_pids[@]}"; do
+            if ! wait "${encoder_pids[i]}"; then
+                failed=${encoder_channels[i]}
+                stop_encoders
+                die "encoding the clip of channel $failed failed"
+            fi
         done
+        encoder_pids=()
+        encoder_channels=()
     done
     for ((n = 1; n <= STREAMS; n++)); do
-        [ -s "$(clip_of "$n")" ] || die "the clip of channel $n is empty"
+        [ -s "$(clip_of "$n")" ] || { stop_encoders; die "the clip of channel $n is empty"; }
     done
     echo "encoded $STREAMS clips of $LOOP_FRAMES frames in $(($(date +%s) - start)) s"
+    # From here rtsp-streams handles TERM and INT itself
+    trap - TERM INT
 fi
 
 args=()
