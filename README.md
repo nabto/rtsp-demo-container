@@ -2,14 +2,20 @@
 
 A container that serves test camera streams over RTSP, for trying out and
 measuring RTSP clients such as recorders (NVRs) and devices that forward RTSP
-to WebRTC. Each channel is a GStreamer test pattern with a clock, a label with
-the channel number and codec, and a silent PCMU audio track. By default it
-serves 16 channels: 8 in H.264 and 8 in H.265.
+to WebRTC. Each channel is a GStreamer test pattern with a label with the
+channel number and codec, and a silent PCMU audio track. By default it serves
+16 channels: 8 in H.264 and 8 in H.265.
 
-The streams are encoded live by GStreamer (`x264enc` and `x265enc`) and served
-by `rtsp-streams`, a small RTSP server built from `rtsp-streams.c` in this
-repository. `run-stream.sh` is the entry point: it reads the settings, builds
-one GStreamer pipeline per channel and starts the server.
+By default each channel's video is encoded once, when the container starts, as
+a clip of about 10 s, and then replayed in an endless loop. That keeps 16
+streams of either codec in real time with almost no CPU. Live encoding of every
+frame is still available with `SOURCE=live` (see [Replay and live
+encoding](#replay-and-live-encoding)).
+
+GStreamer (`x264enc`, `x265enc`) does the encoding and `rtsp-streams`, a small
+RTSP server built from `rtsp-streams.c` in this repository, serves the
+streams. `run-stream.sh` is the entry point: it reads the settings, encodes the
+clips, builds one GStreamer pipeline per channel and starts the server.
 
 ## Build
 
@@ -33,8 +39,11 @@ docker run --rm -it -p 8554:8554 -e CODECS=h265 rtsp-demo-server
 - Run time: `-e CODECS=...` picks the mode for that container.
 - Build time: `docker build --build-arg CODECS=h265 -t rtsp-demo-server .` changes the image's default, which `-e CODECS` still overrides.
 
-Stop it with Ctrl-C or `docker stop`. The startup log lists every channel with
-its URL and codec.
+The container encodes its clips before it answers RTSP requests: about 30 s
+for the default 16 channels in mixed mode on an Apple Silicon Mac (see the
+table below). It logs `rtsp-streams: listening` when it is ready. Stop it with
+Ctrl-C or `docker stop`. The startup log lists every channel with its URL and
+codec.
 
 ## Stream URLs
 
@@ -68,6 +77,8 @@ Their defaults are in one block at the top of `run-stream.sh`.
 |---------------------|------------|------------------------------------------------------|
 | `STREAMS`           | `16`       | Number of channels                                   |
 | `CODECS`            | `mixed`    | `mixed` (odd H.264, even H.265), `h264` or `h265`; image default set by `--build-arg CODECS` |
+| `SOURCE`            | `encoded`  | `encoded` (replay a clip encoded at start) or `live` (encode every frame) |
+| `LOOP_SECONDS`      | `10`       | Clip length for `SOURCE=encoded`, rounded up to whole keyframe intervals |
 | `WIDTH`             | `1280`     | Picture width in pixels                              |
 | `HEIGHT`            | `720`      | Picture height in pixels                             |
 | `FRAMERATE`         | `25`       | Frames per second                                    |
@@ -94,6 +105,26 @@ docker run --rm -it -p 8554:8554 -e AUTH=digest -e RTSP_USER=bench \
     -e RTSP_PASSWORD=secret rtsp-demo-server
 ```
 
+## Replay and live encoding
+
+With `SOURCE=encoded` (the default) `run-stream.sh` encodes one clip per
+channel when the container starts, with the settings of that start, so every
+setting works as before and a changed setting only needs a restart. The clip
+is `LOOP_SECONDS` rounded up to a whole number of keyframe intervals (250
+frames, 10 s, at the defaults) and starts with a keyframe. The server reads it
+in an endless loop and gives every frame a fresh time stamp (frame n at n /
+`FRAMERATE`), so the RTP time stamps and sequence numbers run on across the
+loop point, the frame rate stays steady and the keyframe interval is the same
+across the wrap. Each keyframe carries its parameter sets. The audio track is
+generated live and simply continues.
+
+For a viewer the picture repeats every loop (10 s at the defaults). Instead of
+a clock the picture shows the position in the loop (bottom right), which
+starts again at zero at every wrap.
+
+With `SOURCE=live` every frame is encoded live, as before this change, with a
+running clock in the picture. It needs far more CPU (see the table below).
+
 ## The 16-session recorder benchmark
 
 Run the container with its defaults and point the recorder (or a stress
@@ -105,25 +136,33 @@ default to `/live/<n>/1`, which this server does not serve. If the benchmark
 uses RTSP authentication, start the container with `AUTH=digest` and the same
 user name and password as the client.
 
-Every channel is encoded live, so CPU decides whether the streams keep real
-time. Measured on December 6th, 2026 in Docker Desktop on an Apple Silicon Mac
-(arm64, 10 CPUs for the VM) with 16 clients pulling 1280x720 at 25 fps:
+With the default `SOURCE=encoded` the streams cost almost no CPU. Measured on
+December 6th, 2026 in Docker Desktop on an Apple Silicon Mac (arm64, 10 CPUs
+for the VM) with 16 channels at 1280x720 and 25 fps and 16 clients pulling
+all of them for 60 s:
 
-| Mode    | CPU (100% = one core)   | Media delivered per second |
-|---------|-------------------------|----------------------------|
-| `h264`  | about 380%              | 1 s (real time)            |
-| `mixed` | about 900% (saturated)  | 0.6 s                      |
-| `h265`  | about 1000% (saturated) | 0.3 s                      |
+| Mode    | `SOURCE=encoded`: start (encode) | `SOURCE=encoded`: CPU, real time | `SOURCE=live`: CPU, real time |
+|---------|----------------------------------|----------------------------------|-------------------------------|
+| `h264`  | 5 s                              | about 17%, 1.00                  | about 380%, 1.00              |
+| `mixed` | 32 s                             | about 14%, 1.00                  | about 900% (saturated), 0.6   |
+| `h265`  | 34 s                             | about 12%, 1.00                  | about 1000% (saturated), 0.3  |
 
-x265 is the expensive part. Check that the host keeps up (for example with
-`docker stats`) before trusting a benchmark in mixed or h265 mode, or lower
-`STREAMS`, the resolution or the frame rate.
+CPU is in percent of one core; real time is seconds of media delivered per
+second (every channel between 0.999 and 1.002 with replay). Memory was about
+70 to 80 MiB with replay. The start time is the one-off encode of the 16 clips
+before the server answers. In live mode x265 is the expensive part: on this
+Mac even a single live H.265 channel at 1280x720 only reaches about 0.67 of
+real time, so use live H.265 only at lower resolutions or frame rates and check
+with `test/check-streams.sh` that it keeps up.
 
 ## Check the streams
 
-`test/check-streams.sh` probes every channel with `ffprobe` (needed on the
-machine that runs it) and checks codec, resolution, frame rate and keyframe
-interval. Give it the same settings as the server:
+`test/check-streams.sh` probes every channel with `ffprobe` and checks codec,
+resolution, frame rate, keyframe interval and the audio track. Then it pulls
+all channels at once for `REALTIME_SECONDS` (20 s; 0 skips it) and checks
+that each gains as many seconds of media as of wall time, within 3%. It needs
+`ffprobe`, `ffmpeg` and `perl` on the machine that runs it. Give it the same
+settings as the server:
 
 ```
 test/check-streams.sh 127.0.0.1:8554
